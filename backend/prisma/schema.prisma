@@ -1,0 +1,147 @@
+generator client {
+ provider = "prisma-client-js"
+}
+datasource db {
+ provider = "postgresql"
+ url = env("DATABASE_URL")
+}
+enum Role { CITIZEN AUTHORITY ADMIN }
+enum Status { SUBMITTED UNDER_REVIEW ASSIGNED IN_PROGRESS RESOLVED VERIFIED REOPENED REJECTED }
+model User {
+ id String @id @default(cuid())
+ name String
+ email String @unique
+ passwordHash String
+ role Role @default(CITIZEN)
+ departmentId String?
+ department Department? @relation(fields:[departmentId], references:[id])
+ wardId String?
+ createdAt DateTime @default(now())
+ complaints Complaint[]
+ upvotes Upvote[]
+ follows Follow[]
+ comments Comment[]
+ images ComplaintImage[]
+ notifications Notification[]
+ history StatusHistory[]
+}
+model Department {
+ id String @id @default(cuid())
+ name String @unique
+ slug String @unique
+ users User[]
+ complaints Complaint[]
+ categories IssueCategory[]
+}
+model Ward {
+ id String @id @default(cuid())
+ name String @unique
+ complaints Complaint[]
+}
+model IssueCategory {
+ id String @id @default(cuid())
+ name String @unique
+ slug String @unique
+ active Boolean @default(true)
+ departmentId String?
+ department Department? @relation(fields:[departmentId], references:[id])
+ complaints Complaint[]
+}
+model Complaint {
+ id String @id @default(cuid())
+ code String @unique
+ title String
+ description String @db.Text
+ severity Int @default(3)
+ safetyRisk Boolean @default(false)
+ latitude Float
+ longitude Float
+ address String?
+ city String @default("Pune")
+ status Status @default(SUBMITTED)
+ categoryId String
+ category IssueCategory @relation(fields:[categoryId], references:[id])
+ departmentId String?
+ department Department? @relation(fields:[departmentId], references:[id])
+ wardId String?
+ ward Ward? @relation(fields:[wardId],references:[id])
+ authorId String
+ author User @relation(fields:[authorId],references:[id])
+ aiGenerated Boolean @default(false)
+ resolutionNote String? @db.Text
+ resolvedAt DateTime?
+ slaDueAt DateTime?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ images ComplaintImage[]
+ upvotes Upvote[]
+ follows Follow[]
+ comments Comment[]
+ history StatusHistory[]
+ @@index([latitude, longitude])
+ @@index([status, createdAt])
+ @@index([departmentId,status])
+}
+model ComplaintImage {
+ id String @id @default(cuid())
+ fileKey String
+ mime String
+ isResolution Boolean @default(false)
+ publicApproved Boolean @default(false)
+ createdAt DateTime @default(now())
+ ownerId String
+ owner User @relation(fields:[ownerId],references:[id])
+ complaintId String?
+ complaint Complaint? @relation(fields:[complaintId],references:[id],onDelete:Cascade)
+}
+model Upvote {
+ userId String
+ complaintId String
+ createdAt DateTime @default(now())
+ user User @relation(fields:[userId],references:[id])
+ complaint Complaint @relation(fields:[complaintId],references:[id],onDelete:Cascade)
+ @@id([userId,complaintId])
+}
+model Follow {
+ userId String
+ complaintId String
+ createdAt DateTime @default(now())
+ user User @relation(fields:[userId],references:[id])
+ complaint Complaint @relation(fields:[complaintId],references:[id],onDelete:Cascade)
+ @@id([userId,complaintId])
+}
+model Comment {
+ id String @id @default(cuid())
+ body String @db.VarChar(1000)
+ createdAt DateTime @default(now())
+ authorId String
+ author User @relation(fields:[authorId],references:[id])
+ complaintId String
+ complaint Complaint @relation(fields:[complaintId],references:[id],onDelete:Cascade)
+}
+model StatusHistory {
+ id String @id @default(cuid())
+ status Status
+ note String?
+ createdAt DateTime @default(now())
+ actorId String
+ actor User @relation(fields:[actorId],references:[id])
+ complaintId String
+ complaint Complaint @relation(fields:[complaintId],references:[id],onDelete:Cascade)
+}
+model Notification {
+ id String @id @default(cuid())
+ message String
+ read Boolean @default(false)
+ createdAt DateTime @default(now())
+ userId String
+ user User @relation(fields:[userId],references:[id])
+}
+model AuditLog {
+ id String @id @default(cuid())
+ action String
+ actorId String
+ entityId String?
+ details Json?
+ createdAt DateTime @default(now())
+}
