@@ -133,9 +133,10 @@ app.post("/api/issues",requireUser,asyncRoute(async(req,res)=>{
  const owned=await prisma.complaintImage.findMany({where:{id:{in:body.imageIds},ownerId:req.user!.id,complaintId:null}});
  if(owned.length!==new Set(body.imageIds).size){res.status(400).json({error:"Invalid or already-used images"});return;}
  const code="CF-"+new Date().getFullYear()+"-"+randomUUID().slice(0,8).toUpperCase();
+ const {imageIds,...complaintData}=body;
  const issue=await prisma.$transaction(async tx=>{
-  const c=await tx.complaint.create({data:{title:body.title,description:body.description,categoryId:body.categoryId,severity:body.severity,safetyRisk:body.safetyRisk,latitude:body.latitude,longitude:body.longitude,address:body.address,wardId:body.wardId||undefined,aiGenerated:body.aiGenerated,code,authorId:req.user!.id,departmentId:category.departmentId,status:category.departmentId?"ASSIGNED":"UNDER_REVIEW",slaDueAt:new Date(Date.now()+(body.severity>=4?24:72)*3600_000)}});
-  if(body.imageIds.length)await tx.complaintImage.updateMany({where:{id:{in:body.imageIds},ownerId:req.user!.id,complaintId:null},data:{complaintId:c.id}});
+  const c=await tx.complaint.create({data:{...complaintData,wardId:body.wardId||undefined,code,authorId:req.user!.id,departmentId:category.departmentId,status:category.departmentId?"ASSIGNED":"UNDER_REVIEW",slaDueAt:new Date(Date.now()+(body.severity>=4?24:72)*3600_000)}});
+  if(imageIds.length)await tx.complaintImage.updateMany({where:{id:{in:imageIds},ownerId:req.user!.id,complaintId:null},data:{complaintId:c.id}});
   await tx.statusHistory.create({data:{complaintId:c.id,actorId:req.user!.id,status:c.status,note:category.departmentId?"Auto-routed to department":"Awaiting admin routing"}});
   await tx.notification.create({data:{userId:req.user!.id,message:"Complaint "+code+" submitted successfully"}});
   const officers=await tx.user.findMany({where:category.departmentId?{role:"AUTHORITY",departmentId:category.departmentId}:{role:"ADMIN"},select:{id:true}});
@@ -178,8 +179,10 @@ async function notifyWatchers(tx:Prisma.TransactionClient,issue:{id:string;autho
  if(ids.length)await tx.notification.createMany({data:ids.map(userId=>({userId,message:issue.code+": "+message}))});
 }
 app.get("/api/authority/issues",requireRole("AUTHORITY","ADMIN"),asyncRoute(async(req,res)=>{
- const where=req.user!.role==="ADMIN"?{}:{departmentId:req.user!.departmentId??"__none__"};
- const items=await prisma.complaint.findMany({where,include:complaintInclude,orderBy:{createdAt:"desc"},take:500});
+ const isAdmin=req.user!.role==="ADMIN";
+ const where=isAdmin?{}:{departmentId:req.user!.departmentId??"__none__"};
+ const include=isAdmin?{...complaintInclude,images:{select:{id:true,isResolution:true,publicApproved:true}}}:complaintInclude;
+ const items=await prisma.complaint.findMany({where,include,orderBy:{createdAt:"desc"},take:500});
  res.json({items:items.map(publicIssue).sort((a,b)=>b.priorityScore-a.priorityScore)});
 }));
 app.post("/api/issues/:id/status",requireRole("AUTHORITY","ADMIN"),asyncRoute(async(req,res)=>{
