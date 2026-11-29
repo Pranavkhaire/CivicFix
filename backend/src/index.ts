@@ -48,13 +48,15 @@ app.post("/api/auth/register",asyncRoute(async(req,res)=>{
  setSession(res,user.id);res.status(201).json({user});
 }));
 app.post("/api/auth/login",asyncRoute(async(req,res)=>{
- const body=loginSchema.parse(req.body);
+ const body=loginSchema.extend({portal:z.enum(["CITIZEN","AUTHORITY","ADMIN"]).optional()}).parse(req.body);
  const found=await prisma.user.findUnique({where:{email:body.email}});
  if(!found||!(await bcrypt.compare(body.password,found.passwordHash))){res.status(401).json({error:"Invalid email or password"});return;}
+ if(body.portal&&found.role!==body.portal){res.status(403).json({error:found.role==="CITIZEN"&&found.departmentId&&body.portal==="AUTHORITY"?"Authority approval is pending. Contact your administrator.":"This account does not belong to the selected portal."});return;}
  setSession(res,found.id);res.json({user:{id:found.id,name:found.name,email:found.email,role:found.role,departmentId:found.departmentId,wardId:found.wardId}});
 }));
 app.post("/api/auth/logout",(_req,res)=>{res.clearCookie(COOKIE,{path:"/"});res.json({ok:true});});
 app.get("/api/auth/me",(req,res)=>res.json({user:req.user??null}));
+app.patch("/api/auth/me",requireUser,asyncRoute(async(req,res)=>{const body=z.object({name:z.string().trim().min(2).max(80)}).parse(req.body);const user=await prisma.user.update({where:{id:req.user!.id},data:{name:body.name},select:userSelect});res.json({user});}));
 app.get("/api/categories",asyncRoute(async(_req,res)=>res.json({items:await prisma.issueCategory.findMany({where:{active:true},orderBy:{name:"asc"}})})));
 app.get("/api/departments",asyncRoute(async(_req,res)=>res.json({items:await prisma.department.findMany({orderBy:{name:"asc"}})})));
 app.get("/api/wards",asyncRoute(async(_req,res)=>res.json({items:await prisma.ward.findMany({orderBy:{name:"asc"}})})));
@@ -125,7 +127,7 @@ app.get("/api/issues/:id",asyncRoute(async(req,res)=>{
  const authorized=!!req.user&&(req.user.role==="ADMIN"||c.authorId===req.user.id||(req.user.role==="AUTHORITY"&&c.departmentId===req.user.departmentId));
  res.json({issue:{...publicIssue(c),images:c.images.filter(i=>i.publicApproved||authorized).map(i=>({id:i.id,isResolution:i.isResolution,publicApproved:i.publicApproved})),authorId:authorized?c.authorId:undefined},viewer:{hasUpvoted:req.user?!!await prisma.upvote.findUnique({where:{userId_complaintId:{userId:req.user.id,complaintId:c.id}}}):false,following:req.user?!!await prisma.follow.findUnique({where:{userId_complaintId:{userId:req.user.id,complaintId:c.id}}}):false}});
 }));
-app.post("/api/issues",requireUser,asyncRoute(async(req,res)=>{
+app.post("/api/issues",requireRole("CITIZEN"),asyncRoute(async(req,res)=>{
  const body=issueInput.parse(req.body);
  const category=await prisma.issueCategory.findUnique({where:{id:body.categoryId}});
  if(!category?.active){res.status(400).json({error:"Select a valid issue category"});return;}
