@@ -41,9 +41,10 @@ function publicIssue(c:any) {
 const loginSchema=z.object({email:z.string().email().transform(s=>s.toLowerCase()),password:z.string().min(8)});
 app.get("/api/health",(_req,res)=>res.json({ok:true,name:"CivicFix API",mode:"municipal demo"}));
 app.post("/api/auth/register",asyncRoute(async(req,res)=>{
- const body=loginSchema.extend({name:z.string().trim().min(2).max(80)}).parse(req.body);
+ const body=loginSchema.extend({name:z.string().trim().min(2).max(80),accountType:z.enum(["CITIZEN","AUTHORITY"]).default("CITIZEN"),departmentId:z.string().optional()}).parse(req.body);
  if(await prisma.user.findUnique({where:{email:body.email}})){res.status(409).json({error:"Email already in use"});return;}
- const user=await prisma.user.create({data:{email:body.email,name:body.name,passwordHash:await bcrypt.hash(body.password,12)},select:userSelect});
+ if(body.accountType==="AUTHORITY"&&(!body.departmentId||!await prisma.department.findUnique({where:{id:body.departmentId}}))){res.status(400).json({error:"Select a valid department"});return;}
+ const user=await prisma.user.create({data:{email:body.email,name:body.name,passwordHash:await bcrypt.hash(body.password,12),departmentId:body.accountType==="AUTHORITY"?body.departmentId:null},select:userSelect});
  setSession(res,user.id);res.status(201).json({user});
 }));
 app.post("/api/auth/login",asyncRoute(async(req,res)=>{
@@ -119,7 +120,7 @@ app.get("/api/issues",asyncRoute(async(req,res)=>{
  res.json({items:items.map(publicIssue),total,page:q.page});
 }));
 app.get("/api/issues/:id",asyncRoute(async(req,res)=>{
- const c=await prisma.complaint.findFirst({where:{OR:[{id:req.params.id},{code:req.params.id}]},include:{...complaintInclude,history:{orderBy:{createdAt:"asc"},select:{id:true,status:true,note:true,createdAt:true}},comments:{orderBy:{createdAt:"desc"},include:{author:{select:{name:true}}}},images:true}});
+ const c=await prisma.complaint.findFirst({where:{OR:[{id:req.params.id},{code:req.params.id}]},include:{...complaintInclude,history:{orderBy:{createdAt:"asc"},select:{id:true,status:true,note:true,createdAt:true}},comments:{orderBy:{createdAt:"desc"},include:{author:{select:{name:true,role:true,department:{select:{name:true}}}}}},images:true}});
  if(!c){res.status(404).json({error:"Complaint not found"});return;}
  const authorized=!!req.user&&(req.user.role==="ADMIN"||c.authorId===req.user.id||(req.user.role==="AUTHORITY"&&c.departmentId===req.user.departmentId));
  res.json({issue:{...publicIssue(c),images:c.images.filter(i=>i.publicApproved||authorized).map(i=>({id:i.id,isResolution:i.isResolution,publicApproved:i.publicApproved})),authorId:authorized?c.authorId:undefined},viewer:{hasUpvoted:req.user?!!await prisma.upvote.findUnique({where:{userId_complaintId:{userId:req.user.id,complaintId:c.id}}}):false,following:req.user?!!await prisma.follow.findUnique({where:{userId_complaintId:{userId:req.user.id,complaintId:c.id}}}):false}});
@@ -133,10 +134,12 @@ app.post("/api/issues",requireUser,asyncRoute(async(req,res)=>{
  if(owned.length!==new Set(body.imageIds).size){res.status(400).json({error:"Invalid or already-used images"});return;}
  const code="CF-"+new Date().getFullYear()+"-"+randomUUID().slice(0,8).toUpperCase();
  const issue=await prisma.$transaction(async tx=>{
-  const c=await tx.complaint.create({data:{...body,imageIds:undefined,code,authorId:req.user!.id,departmentId:category.departmentId,status:category.departmentId?"ASSIGNED":"UNDER_REVIEW",slaDueAt:new Date(Date.now()+(body.severity>=4?24:72)*3600_000)}});
+  const c=await tx.complaint.create({data:{title:body.title,description:body.description,categoryId:body.categoryId,severity:body.severity,safetyRisk:body.safetyRisk,latitude:body.latitude,longitude:body.longitude,address:body.address,wardId:body.wardId||undefined,aiGenerated:body.aiGenerated,code,authorId:req.user!.id,departmentId:category.departmentId,status:category.departmentId?"ASSIGNED":"UNDER_REVIEW",slaDueAt:new Date(Date.now()+(body.severity>=4?24:72)*3600_000)}});
   if(body.imageIds.length)await tx.complaintImage.updateMany({where:{id:{in:body.imageIds},ownerId:req.user!.id,complaintId:null},data:{complaintId:c.id}});
   await tx.statusHistory.create({data:{complaintId:c.id,actorId:req.user!.id,status:c.status,note:category.departmentId?"Auto-routed to department":"Awaiting admin routing"}});
   await tx.notification.create({data:{userId:req.user!.id,message:"Complaint "+code+" submitted successfully"}});
+  const officers=await tx.user.findMany({where:category.departmentId?{role:"AUTHORITY",departmentId:category.departmentId}:{role:"ADMIN"},select:{id:true}});
+  if(officers.length)await tx.notification.createMany({data:officers.map(o=>({userId:o.id,message:"New complaint assigned: "+code}))});
   return c;
  });
  res.status(201).json({issue});
@@ -163,8 +166,10 @@ app.post("/api/issues/:id/follow",requireUser,asyncRoute(async(req,res)=>{
 }));
 app.post("/api/issues/:id/comments",requireUser,asyncRoute(async(req,res)=>{
  const body=z.object({body:z.string().trim().min(2).max(1000)}).parse(req.body);
- if(!await prisma.complaint.findUnique({where:{id:req.params.id}})){res.status(404).json({error:"Not found"});return;}
+ const issue=await prisma.complaint.findUnique({where:{id:req.params.id}});if(!issue){res.status(404).json({error:"Not found"});return;}
+ if(req.user!.role==="AUTHORITY"&&issue.departmentId!==req.user!.departmentId){res.status(403).json({error:"Outside department"});return;}
  const comment=await prisma.comment.create({data:{complaintId:req.params.id,authorId:req.user!.id,body:body.body}});
+ if(req.user!.role==="AUTHORITY"||req.user!.role==="ADMIN")await prisma.notification.create({data:{userId:issue.authorId,message:issue.code+": Official reply posted"}});
  res.status(201).json({comment});
 }));
 async function notifyWatchers(tx:Prisma.TransactionClient,issue:{id:string;authorId:string;code:string},message:string) {
