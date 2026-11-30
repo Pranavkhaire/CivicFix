@@ -23,7 +23,7 @@ Next.js App Router + React 19 + TypeScript + Tailwind CSS + Leaflet/OpenStreetMa
 
 ### Not yet implemented / production limitations
 
-This is a **functional starter implementation**, not a fully production-certified municipal system or complete implementation of every feature in the original specification. Specifically: full PostGIS spatial operators and verified ward polygons; robust image/semantic duplicate comparison; automated image-face/plate redaction; mail/Socket.IO realtime notifications; scheduled SLA escalations; field-worker Kanban workflows; comprehensive configurable routing/SLA rules; multilingual/PWA/offline features; password-reset emails; complete Swagger endpoint schemas; advanced moderation, pagination across all dashboards, integration tests, e2e tests, and CI/CD are future work. Notification delivery is database-based. Uploaded images are private by default; production image privacy review needs additional work. Do not use this system with real citizen data without a security/privacy audit.
+This is a **functional university demonstration application**, not a fully production-certified municipal system. Current limitations include full PostGIS spatial operators and verified ward polygons; robust image/semantic duplicate comparison; automated image-face/plate redaction; reliable external email delivery and real-time WebSocket notifications; scheduled SLA escalations; field-worker Kanban workflows; comprehensive configurable routing/SLA rules; multilingual/PWA/offline features; password-reset emails; complete Swagger endpoint schemas; advanced moderation, pagination across all dashboards, integration tests, e2e tests, and CI/CD. In-app notifications are database-backed. Gmail/Nodemailer SMTP configuration is present, but Railway's current plan blocks outbound SMTP connections, so email delivery is not operational in the deployed environment. No Brevo integration is active. Uploaded images are private by default; production image privacy review needs additional work. Do not use this system with real citizen data without a security/privacy audit.
 
 The application **never** claims municipal submission or real government repair. Administrators should use only appropriately reviewed photos if publishing.
 
@@ -65,6 +65,21 @@ If your DB is already running, you can use its PostgreSQL URL in `backend/.env`.
 | Administrator | `admin@civicfix.demo` | `DemoPass123!` |
 
 Demo accounts are created by the seed command and should **never be left enabled in a production deployment**. All sample reports contain language identifying them as synthetic. The Road Maintenance authority account can only change road-department complaints.
+
+## Production deployment (Railway)
+
+The current production demo is deployed on Railway:
+
+- **Frontend:** [https://civicfix-frontend-production-88d51c7f.up.railway.app](https://civicfix-frontend-production-88d51c7f.up.railway.app)
+- **Backend service:** Railway service `CivicFix Backend`, rooted at `/backend`; it is connected to the `main` branch.
+- **Database:** Railway-managed PostgreSQL.
+- **Persistent uploads:** Railway volume mounted at `/app/uploads` (500 MB provisioned). Uploaded files are stored on this backend volume, not inside the PostgreSQL database. Keep the volume attached when redeploying.
+- **Deployment:** Backend build runs `npm install --include=dev && npm run build`; pre-deploy runs `npx prisma migrate deploy && npm run db:seed`; start command is `npm start`. The frontend is deployed as a separate Railway service.
+- **Current verified state (30 November 2026):** Backend deployment `SUCCESS` and service state `live`; PostgreSQL and frontend services also reported `SUCCESS`. The backend listens on port `8080` internally and is reachable by the frontend through Railway's private service network. A public backend domain is not configured; the frontend uses the private API service endpoint.
+- **Production administrator:** The seed process supports a bootstrap administrator using Railway's `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` variables. Use the credentials configured privately in Railway; never publish them in this README. Development demo credentials below are not production credentials.
+- **Email status:** The deployed backend uses the original Nodemailer/Gmail SMTP implementation. SMTP settings are configured, but outbound SMTP is blocked on the current Railway plan (connection timeout), so email notifications are **not currently delivered**. In-app notifications remain available. An HTTPS-based transactional email provider or a Railway plan that permits SMTP is required to enable email delivery. Brevo is not configured or used.
+
+To redeploy after pushing changes, open the CivicFix Backend service in Railway and trigger a deployment from the connected `main` branch. Confirm the deployment reaches `SUCCESS` and check the service logs. Do not remove or recreate the `civicfix-uploads` volume during redeployment.
 
 ## Gemini (optional)
 
