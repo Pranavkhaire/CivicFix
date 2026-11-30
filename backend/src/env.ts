@@ -7,9 +7,7 @@ export const env = z.object({
   FRONTEND_URL: z.string().url().default("http://localhost:3000"),
   PORT: z.coerce.number().default(4000),
   GEMINI_API_KEY: z.string().optional(),
-  SMTP_HOST: z.string().optional(),
-  SMTP_PORT: z.coerce.number().default(587),
-  SMTP_USER: z.string().optional(),
-  SMTP_PASS: z.string().optional(),
-  SMTP_FROM: z.string().optional()
+  BREVO_API_KEY: z.string().optional(),
+  BREVO_SENDER_EMAIL: z.string().email().optional(),
+  BREVO_SENDER_NAME: z.string().optional()
 }).parse(process.env);
