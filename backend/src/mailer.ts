@@ -1,29 +1,13 @@
-import nodemailer, { type Transporter } from "nodemailer";
 import { prisma } from "./db.js";
 import { env } from "./env.js";
 
-/** Returns true when required SMTP credentials are configured in the environment. */
-export function isSmtpConfigured(): boolean {
-  return Boolean(env.SMTP_HOST?.trim() && env.SMTP_USER?.trim() && env.SMTP_PASS?.trim());
+/** Returns true when Brevo transactional email credentials are configured. */
+export function isEmailConfigured(): boolean {
+  return Boolean(env.BREVO_API_KEY?.trim() && env.BREVO_SENDER_EMAIL?.trim());
 }
 
-let cachedTransporter: Transporter | null = null;
-
-function getTransporter(): Transporter | null {
-  if (!isSmtpConfigured()) return null;
-  if (!cachedTransporter) {
-    cachedTransporter = nodemailer.createTransport({
-      host: env.SMTP_HOST,
-      port: env.SMTP_PORT,
-      secure: env.SMTP_PORT === 465,
-      auth: {
-        user: env.SMTP_USER,
-        pass: env.SMTP_PASS
-      }
-    });
-  }
-  return cachedTransporter;
-}
+// Backwards-compatible export used by the health endpoint in older deployments.
+export const isSmtpConfigured = isEmailConfigured;
 
 function escapeHtml(value: string): string {
   return value
@@ -44,7 +28,7 @@ const isDeliverableEmail = (email: string): boolean => {
   );
 };
 
-/** Sends an email via SMTP without throwing so API workflows never fail on mail delivery errors. */
+/** Sends transactional email through Brevo's HTTPS API. Delivery failures never fail the civic issue workflow. */
 export async function sendMailSafe(opts: {
   to: string[];
   subject: string;
@@ -54,21 +38,48 @@ export async function sendMailSafe(opts: {
   const recipients = [...new Set(opts.to.map(e => e.trim().toLowerCase()).filter(isDeliverableEmail))];
   if (!recipients.length) return;
 
-  const transporter = getTransporter();
-  if (!transporter) return;
+  if (!isEmailConfigured()) {
+    console.warn("[Brevo] Email not sent: BREVO_API_KEY or BREVO_SENDER_EMAIL is not configured.");
+    return;
+  }
 
-  const from = env.SMTP_FROM?.trim() || `CivicFix <${env.SMTP_USER}>`;
   try {
-    const info = await transporter.sendMail({
-      from,
-      to: recipients.join(", "),
-      subject: opts.subject,
-      text: opts.text,
-      html: opts.html
+    const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "api-key": env.BREVO_API_KEY!,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        sender: {
+          name: env.BREVO_SENDER_NAME?.trim() || "CivicFix",
+          email: env.BREVO_SENDER_EMAIL!.trim()
+        },
+        to: recipients.map(email => ({ email })),
+        subject: opts.subject,
+        textContent: opts.text,
+        htmlContent: opts.html
+      }),
+      signal: AbortSignal.timeout(15_000)
     });
-    console.log(`[SMTP] Sent "${opts.subject}" to ${recipients.join(", ")} (accepted=${info.accepted?.length ?? 0})`);
+
+    const responseBody = await response.text();
+    if (!response.ok) {
+      console.error(`[Brevo] Failed to send email (HTTP ${response.status}): ${responseBody.slice(0, 1000)}`);
+      return;
+    }
+
+    let messageId = "accepted";
+    try {
+      const parsed = JSON.parse(responseBody) as { messageId?: string };
+      messageId = parsed.messageId || messageId;
+    } catch {
+      // Brevo may return an empty success body; the HTTP status is authoritative.
+    }
+    console.log(`[Brevo] Accepted "${opts.subject}" for ${recipients.length} recipient(s) (messageId=${messageId})`);
   } catch (err) {
-    console.error("[SMTP] Failed to send email:", err instanceof Error ? err.message : err);
+    console.error("[Brevo] Request failed:", err instanceof Error ? err.message : err);
   }
 }
 
@@ -84,7 +95,10 @@ export async function notifyIssueStakeholders(params: {
   note?: string;
   actorName?: string;
 }): Promise<void> {
-  if (!isSmtpConfigured()) return;
+  if (!isEmailConfigured()) {
+    console.warn("[Brevo] Issue notification skipped: email API is not configured.");
+    return;
+  }
 
   try {
     const issue = await prisma.complaint.findUnique({
@@ -121,21 +135,21 @@ export async function notifyIssueStakeholders(params: {
     const issueUrl = `${env.FRONTEND_URL}/?issue=${encodeURIComponent(issue.id)}`;
     const statusLabel = issue.status.replaceAll("_", " ");
     const deptLabel = issue.department?.name || "Admin Review Queue";
-    console.log(`[SMTP] Notify ${issue.code} (${deptLabel}): candidates=${recipients.join(", ")}`);
+    console.log(`[Brevo] Notify ${issue.code} (${deptLabel}): candidates=${recipients.join(", ")}`);
 
     const textLines = [
       `CivicFix Update: ${params.eventTitle}`,
-      ``,
+      "",
       `Complaint: ${issue.code} — ${issue.title}`,
       `Category: ${issue.category.name}`,
       `Department: ${deptLabel}`,
       `Current Status: ${statusLabel}`,
       issue.address ? `Location: ${issue.address}` : "",
       params.actorName ? `Updated By: ${params.actorName}` : "",
-      ``,
+      "",
       params.summary,
       params.note ? `Details: ${params.note}` : "",
-      ``,
+      "",
       `View complaint: ${issueUrl}`
     ].filter(Boolean);
 
@@ -170,6 +184,6 @@ export async function notifyIssueStakeholders(params: {
       html
     });
   } catch (err) {
-    console.error("[SMTP] Error preparing issue notification:", err instanceof Error ? err.message : err);
+    console.error("[Brevo] Error preparing issue notification:", err instanceof Error ? err.message : err);
   }
 }
