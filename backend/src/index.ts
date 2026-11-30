@@ -16,6 +16,7 @@ import { prisma } from "./db.js";
 import { env } from "./env.js";
 import { authenticate, requireUser, requireRole, setSession, COOKIE } from "./auth.js";
 import { priority, level, haversine, canTransition } from "./lib.js";
+import { isSmtpConfigured, notifyIssueStakeholders } from "./mailer.js";
 const app=express();
 app.disable("x-powered-by");
 app.use(helmet());
@@ -39,12 +40,21 @@ function publicIssue(c:any) {
  return {...c,priorityScore:priority(c.severity,c._count?.upvotes??0,days,c.safetyRisk),priorityLevel:level(priority(c.severity,c._count?.upvotes??0,days,c.safetyRisk))};
 }
 const loginSchema=z.object({email:z.string().email().transform(s=>s.toLowerCase()),password:z.string().min(8)});
-app.get("/api/health",(_req,res)=>res.json({ok:true,name:"CivicFix API",mode:"municipal demo"}));
+app.get("/api/health",(_req,res)=>res.json({ok:true,name:"CivicFix API",mode:"municipal demo",smtpConfigured:isSmtpConfigured()}));
 app.post("/api/auth/register",asyncRoute(async(req,res)=>{
- const body=loginSchema.extend({name:z.string().trim().min(2).max(80),accountType:z.enum(["CITIZEN","AUTHORITY"]).default("CITIZEN"),departmentId:z.string().optional()}).parse(req.body);
+ const body=loginSchema.extend({name:z.string().trim().min(2).max(80),accountType:z.enum(["CITIZEN","AUTHORITY"]).default("CITIZEN"),departmentId:z.string().optional(),categoryId:z.string().optional()}).parse(req.body);
  if(await prisma.user.findUnique({where:{email:body.email}})){res.status(409).json({error:"Email already in use"});return;}
- if(body.accountType==="AUTHORITY"&&(!body.departmentId||!await prisma.department.findUnique({where:{id:body.departmentId}}))){res.status(400).json({error:"Select a valid department"});return;}
- const user=await prisma.user.create({data:{email:body.email,name:body.name,passwordHash:await bcrypt.hash(body.password,12),departmentId:body.accountType==="AUTHORITY"?body.departmentId:null},select:userSelect});
+ let resolvedDeptId:string|null=null;
+ if(body.accountType==="AUTHORITY"){
+  if(body.categoryId){
+   const cat=await prisma.issueCategory.findUnique({where:{id:body.categoryId}});
+   resolvedDeptId=cat?.departmentId??null;
+  }else if(body.departmentId){
+   resolvedDeptId=body.departmentId;
+  }
+  if(!resolvedDeptId||!await prisma.department.findUnique({where:{id:resolvedDeptId}})){res.status(400).json({error:"Select a valid category or department"});return;}
+ }
+ const user=await prisma.user.create({data:{email:body.email,name:body.name,passwordHash:await bcrypt.hash(body.password,12),departmentId:resolvedDeptId},select:userSelect});
  setSession(res,user.id);res.status(201).json({user});
 }));
 app.post("/api/auth/login",asyncRoute(async(req,res)=>{
@@ -145,6 +155,13 @@ app.post("/api/issues",requireRole("CITIZEN"),asyncRoute(async(req,res)=>{
   if(officers.length)await tx.notification.createMany({data:officers.map(o=>({userId:o.id,message:"New complaint assigned: "+code}))});
   return c;
  });
+ void notifyIssueStakeholders({
+  issueId:issue.id,
+  eventTitle:"New Complaint Submitted",
+  summary:`${req.user!.name} submitted a new complaint (${code}).`,
+  note:body.title,
+  actorName:req.user!.name
+ });
  res.status(201).json({issue});
 }));
 app.get("/api/me/issues",requireUser,asyncRoute(async(req,res)=>{
@@ -173,6 +190,13 @@ app.post("/api/issues/:id/comments",requireUser,asyncRoute(async(req,res)=>{
  if(req.user!.role==="AUTHORITY"&&issue.departmentId!==req.user!.departmentId){res.status(403).json({error:"Outside department"});return;}
  const comment=await prisma.comment.create({data:{complaintId:req.params.id,authorId:req.user!.id,body:body.body}});
  if(req.user!.role==="AUTHORITY"||req.user!.role==="ADMIN")await prisma.notification.create({data:{userId:issue.authorId,message:issue.code+": Official reply posted"}});
+ void notifyIssueStakeholders({
+  issueId:issue.id,
+  eventTitle:req.user!.role==="AUTHORITY"||req.user!.role==="ADMIN"?"Official Response Posted":"New Comment on Complaint",
+  summary:`${req.user!.name} posted a comment on ${issue.code}.`,
+  note:body.body,
+  actorName:req.user!.name
+ });
  res.status(201).json({comment});
 }));
 async function notifyWatchers(tx:Prisma.TransactionClient,issue:{id:string;authorId:string;code:string},message:string) {
@@ -201,6 +225,13 @@ app.post("/api/issues/:id/status",requireRole("AUTHORITY","ADMIN"),asyncRoute(as
   await tx.statusHistory.create({data:{complaintId:issue.id,actorId:req.user!.id,status:body.status,note:body.note}});
   await notifyWatchers(tx,issue,"Status updated to "+body.status.replaceAll("_"," "));
  });
+ void notifyIssueStakeholders({
+  issueId:issue.id,
+  eventTitle:body.status==="RESOLVED"?"Issue Resolved":`Status Updated: ${body.status.replaceAll("_"," ")}`,
+  summary:`${req.user!.name} updated ${issue.code} to ${body.status.replaceAll("_"," ")}.`,
+  note:body.note||undefined,
+  actorName:req.user!.name
+ });
  res.json({ok:true});
 }));
 app.post("/api/issues/:id/verify",requireUser,asyncRoute(async(req,res)=>{
@@ -214,7 +245,15 @@ app.post("/api/issues/:id/verify",requireUser,asyncRoute(async(req,res)=>{
   await tx.complaint.update({where:{id:issue.id},data:{status}});
   await tx.statusHistory.create({data:{complaintId:issue.id,actorId:req.user!.id,status,note:body.reason||"Verified by reporting citizen"}});
   await notifyWatchers(tx,issue,status==="VERIFIED"?"Resolution verified":"Citizen reopened complaint");
- });res.json({ok:true});
+ });
+ void notifyIssueStakeholders({
+  issueId:issue.id,
+  eventTitle:body.verified?"Resolution Verified by Citizen":"Complaint Reopened by Citizen",
+  summary:`${req.user!.name} ${body.verified?"verified the resolution of":"reopened"} ${issue.code}.`,
+  note:body.reason||undefined,
+  actorName:req.user!.name
+ });
+ res.json({ok:true});
 }));
 app.get("/api/admin/users",requireRole("ADMIN"),asyncRoute(async(_req,res)=>res.json({items:await prisma.user.findMany({select:userSelect,orderBy:{createdAt:"desc"}})})));
 app.patch("/api/admin/users/:id",requireRole("ADMIN"),asyncRoute(async(req,res)=>{
@@ -234,13 +273,28 @@ app.post("/api/admin/issues/:id/assign",requireRole("ADMIN"),asyncRoute(async(re
   await tx.statusHistory.create({data:{complaintId:issue.id,actorId:req.user!.id,status:issue.status==="UNDER_REVIEW"?"ASSIGNED":issue.status,note:"Admin reassignment: "+body.reason}});
   await tx.auditLog.create({data:{actorId:req.user!.id,action:"REASSIGN_COMPLAINT",entityId:issue.id,details:body}});
   await notifyWatchers(tx,issue,"Assigned to a department");
- });res.json({ok:true});
+ });
+ void notifyIssueStakeholders({
+  issueId:issue.id,
+  eventTitle:"Complaint Assigned to Department",
+  summary:`${req.user!.name} assigned ${issue.code} to a department.`,
+  note:body.reason,
+  actorName:req.user!.name
+ });
+ res.json({ok:true});
 }));
 app.post("/api/admin/images/:id/approve",requireRole("ADMIN"),asyncRoute(async(req,res)=>{
  const body=z.object({approved:z.boolean()}).parse(req.body);
  await prisma.complaintImage.update({where:{id:req.params.id},data:{publicApproved:body.approved}});
  await prisma.auditLog.create({data:{actorId:req.user!.id,action:"IMAGE_PRIVACY_REVIEW",entityId:req.params.id,details:body}});
  res.json({ok:true});
+}));
+app.patch("/api/admin/departments/:id",requireRole("ADMIN"),asyncRoute(async(req,res)=>{
+ const body=z.object({authorityEmail:z.union([z.string().trim().email(),z.literal(""),z.null()]).optional()}).parse(req.body);
+ const email=body.authorityEmail?body.authorityEmail.toLowerCase():null;
+ const department=await prisma.department.update({where:{id:req.params.id},data:{authorityEmail:email}});
+ await prisma.auditLog.create({data:{actorId:req.user!.id,action:"UPDATE_DEPARTMENT_EMAIL",entityId:department.id,details:{authorityEmail:email}}});
+ res.json({department});
 }));
 app.get("/api/analytics",asyncRoute(async(_req,res)=>{
  const [total,verified,resolved,pending,byCategory,byStatus,byDepartment]=await Promise.all([

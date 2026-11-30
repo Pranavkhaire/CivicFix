@@ -43,6 +43,7 @@ model Department {
  id String @id @default(cuid())
  name String @unique
  slug String @unique
+ authorityEmail String?
  users User[]
  complaints Complaint[]
  categories IssueCategory[]

@@ -14,7 +14,7 @@ const defs=[
  ["Exposed electrical wiring","exposed-wiring","electricity"],["Blocked drainage","blocked-drainage","drainage"],
  ["Sewage overflow","sewage","drainage"],["Damaged footpaths","footpaths","public-works"],
  ["Fallen trees","fallen-trees","parks"],["Damaged public property","public-property","public-works"],
- ["Traffic infrastructure problems","traffic","traffic"],["Other civic issues","other",null]
+ ["Traffic infrastructure problems","traffic","traffic"],["Other civic issues","other","public-works"]
 ] as const;
 const wards=["Shivajinagar","Kothrud","Aundh-Baner","Hadapsar","Kondhwa","Dhankawadi","Warje-Karvenagar","Yerawada","Vishrambaug","Kasba-Vishrambaug"];
 const spots:[[number,number,string],...[number,number,string][]]=[
