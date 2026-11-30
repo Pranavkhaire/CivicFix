@@ -7,4 +7,4 @@ export async function request<T=any>(route:string,options:RequestInit={}):Promis
  const body=await r.json().catch(()=>({}));if(!r.ok)throw new Error(body.error||"Request failed");return body as T;
 }
 export const pretty=(s:string)=>s.replaceAll("_"," ").toLowerCase().replace(/\b\w/g,m=>m.toUpperCase());
-export function color(status:string){return ["RESOLVED","VERIFIED"].includes(status)?"#0f8b68":status==="IN_PROGRESS"?"#2563eb":status==="REJECTED"?"#64748b":"#ef9238";}
+export function color(status:string){return ["RESOLVED","VERIFIED"].includes(status)?"#2a9d8f":status==="IN_PROGRESS"?"#3D5A80":status==="REJECTED"?"#64748b":"#EE6C4D";}
