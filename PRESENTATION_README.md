@@ -13,9 +13,9 @@
 | --- | --- | --- |
 | **1** | **Title Slide** | **CivicFix — Smart Civic Issue Management** · *Report. Track. Resolve. Transform Your City.* · Full-Stack Web Platform |
 | **2** | **Problem Statement** | Citizens lack a transparent, unified way to report local infrastructure issues (potholes, broken streetlights, drainage, garbage); duplicate reports waste time; no public accountability or proof of repair. |
-| **3** | **Proposed Solution** | CivicFix: an end-to-end platform connecting Citizens, Department Authorities, and City Administrators with interactive mapping, AI-assisted drafting, automated department routing, SMTP email alerts, and citizen-verified resolutions. |
-| **4** | **Key Features Overview** | 3-step reporting, interactive Leaflet map + heatmap, 100 m duplicate detection, priority scoring, role-based portals (Citizen / Authority / Admin), SMTP email notifications, Recharts analytics & CSV open data. |
-| **5** | **System Architecture** | Next.js 15 App Router (Frontend) ↔ Express + TypeScript REST API ↔ Prisma ORM ↔ PostgreSQL/PostGIS + Local Image Storage + Optional Gemini 2.5 Flash + Nodemailer SMTP. |
+| **3** | **Proposed Solution** | CivicFix: an end-to-end platform connecting Citizens, Department Authorities, and City Administrators with interactive mapping, AI-assisted drafting, automated department routing, database-backed in-app notifications, and citizen-verified resolutions. |
+| **4** | **Key Features Overview** | 3-step reporting, interactive Leaflet map + heatmap, 100 m duplicate detection, priority scoring, role-based portals (Citizen / Authority / Admin), in-app notifications, Recharts analytics & CSV open data. |
+| **5** | **System Architecture** | Next.js 15 App Router (Frontend) ↔ Express + TypeScript REST API ↔ Prisma ORM ↔ Railway PostgreSQL + persistent Railway uploads volume + Optional Gemini 2.5 Flash + Nodemailer/Gmail SMTP (configured; outbound delivery blocked on current Railway plan). |
 | **6** | **Technology Stack** | React 19, Next.js 15, Tailwind CSS ("Coastal Vibes" theme), Leaflet & `leaflet.heat`, Recharts, Node.js 22, Express, Zod, Multer + Sharp, Prisma, PostgreSQL 16 (PostGIS), Docker Compose. |
 | **7** | **Database Design (11 Models)** | `User`, `Department`, `Ward`, `IssueCategory`, `Complaint`, `ComplaintImage`, `Upvote`, `Follow`, `Comment`, `StatusHistory`, `Notification`, `AuditLog`. |
 | **8** | **Smart Routing & Priority Engine** | 14 categories auto-route to 8 departments; priority formula (`0–100`) weighs severity, community upvotes, age in days, and public safety risk; SLA deadlines (24h critical / 72h standard). |
@@ -163,7 +163,7 @@ Every one of the 14 issue categories maps directly to one of the 8 municipal dem
 
 ---
 
-## 9. SMTP Email Notification System (`backend/src/mailer.ts`)
+## 9. Email and In-App Notification System (`backend/src/mailer.ts`)
 
 - **Trigger Events:**
   1. New complaint submitted (`POST /api/issues`)
@@ -172,7 +172,7 @@ Every one of the 14 issue categories maps directly to one of the 8 municipal dem
   4. Status updates & resolutions (`POST /api/issues/:id/status`)
   5. Citizen resolution verification / reopening (`POST /api/issues/:id/verify`)
 - **Recipients:** Deduplicated list of the reporting citizen, followers, the department's `authorityEmail`, and approved `AUTHORITY` users in that department (or `ADMIN` users if unassigned). Placeholder domains (`.demo`, `.example`, `.local`) are automatically skipped to prevent SMTP bounces.
-- **Reliability:** Runs asynchronously (`sendMailSafe`) so mail errors never block API responses; HTML-escapes all user content.
+- **Reliability:** Email sending runs asynchronously (`sendMailSafe`) so mail errors never block API responses; HTML-escapes all user content. The deployed Railway plan blocks outbound SMTP, so Gmail SMTP attempts time out and email delivery is currently unavailable. Database-backed in-app notifications continue to work. No Brevo API integration or Brevo credentials are used.
 
 ---
 
@@ -180,7 +180,7 @@ Every one of the 14 issue categories maps directly to one of the 8 municipal dem
 
 | Group | Method & Path | Purpose |
 | --- | --- | --- |
-| **System** | `GET /api/health`, `GET /api/docs.json` | Health + `smtpConfigured` flag, OpenAPI summary |
+| **System** | `GET /api/health`, `GET /api/docs.json` | API health + SMTP configuration flag (configuration does not guarantee SMTP connectivity), OpenAPI summary |
 | **Auth** | `POST /api/auth/register`, `login`, `logout`, `GET/PATCH /api/auth/me` | Session management & profile updates |
 | **Metadata** | `GET /api/categories`, `/api/departments`, `/api/wards` | Lookup tables for forms & filters |
 | **Media & AI** | `POST /api/uploads`, `GET /api/images/:id`, `POST /api/ai/analyze` | Sanitized JPEG upload, privacy-gated viewing, Gemini analysis |
@@ -219,7 +219,7 @@ npm run build             # Builds backend (tsc) and frontend (next build)
 
 ---
 
-## 12. Current Limitations & Future Roadmap
+## 12. Production Deployment (Railway)\n\nThe deployed demo is available at [https://civicfix-frontend-production-88d51c7f.up.railway.app](https://civicfix-frontend-production-88d51c7f.up.railway.app). The frontend and backend run as separate Railway services; the backend is rooted at `/backend`, connects to Railway PostgreSQL, and uses a persistent `civicfix-uploads` volume mounted at `/app/uploads` (500 MB provisioned). The backend deployment was verified as `SUCCESS` and the service as `live` on 30 November 2026. The backend is accessed by the frontend through Railway's private network; no public backend domain is configured.\n\nThe backend's Railway build command is `npm install --include=dev && npm run build`; its pre-deploy command applies Prisma migrations and runs the seed script; its start command is `npm start`. Production bootstrap administrator credentials are supplied privately through `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` Railway variables. Do not publish those values or use development demo credentials in production.\n\n**Email delivery is not operational in this deployment.** The original Nodemailer/Gmail SMTP implementation is restored and SMTP variables are configured, but Railway's current plan blocks outbound SMTP connections. In-app notifications are database-backed and remain available. Use an HTTPS transactional email API or a Railway plan that permits SMTP before claiming that email notifications work. Brevo is not configured.\n\n## 13. Current Limitations & Future Roadmap
 
-- **Current Scope:** Local disk image storage (`backend/uploads/`), database-backed in-app notifications (no WebSockets), indexed lat/lng bounding queries (PostGIS `geometry` polygon boundaries are future scope), and manual admin privacy review for uploaded photos.
+- **Current Scope:** In production, uploaded images are stored on the persistent Railway volume mounted at `/app/uploads`; local development uses `backend/uploads/`. Notifications are database-backed (no WebSockets). Indexed lat/lng bounding queries are used; PostGIS `geometry` polygon boundaries remain future scope. Uploaded photos require manual admin privacy review. Gmail SMTP is configured in code but outbound delivery is blocked by the current Railway plan.
 - **Future Enhancements:** Cloud object storage (S3/Cloudinary), automated face & license-plate blurring, scheduled SLA escalation jobs, real-time WebSocket updates, mobile PWA with offline drafts, and full Playwright/e2e CI test suites.
