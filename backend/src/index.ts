@@ -16,7 +16,7 @@ import { prisma } from "./db.js";
 import { env } from "./env.js";
 import { authenticate, requireUser, requireRole, setSession, COOKIE } from "./auth.js";
 import { priority, level, haversine, canTransition } from "./lib.js";
-import { isEmailConfigured, notifyIssueStakeholders } from "./mailer.js";
+import { isSmtpConfigured, notifyIssueStakeholders } from "./mailer.js";
 const app=express();
 app.disable("x-powered-by");
 app.use(helmet());
@@ -40,7 +40,7 @@ function publicIssue(c:any) {
  return {...c,priorityScore:priority(c.severity,c._count?.upvotes??0,days,c.safetyRisk),priorityLevel:level(priority(c.severity,c._count?.upvotes??0,days,c.safetyRisk))};
 }
 const loginSchema=z.object({email:z.string().email().transform(s=>s.toLowerCase()),password:z.string().min(8)});
-app.get("/api/health",(_req,res)=>res.json({ok:true,name:"CivicFix API",mode:"municipal demo",emailConfigured:isEmailConfigured()}));
+app.get("/api/health",(_req,res)=>res.json({ok:true,name:"CivicFix API",mode:"municipal demo",smtpConfigured:isSmtpConfigured()}));
 app.post("/api/auth/register",asyncRoute(async(req,res)=>{
  const body=loginSchema.extend({name:z.string().trim().min(2).max(80),accountType:z.enum(["CITIZEN","AUTHORITY"]).default("CITIZEN"),departmentId:z.string().optional(),categoryId:z.string().optional()}).parse(req.body);
  if(await prisma.user.findUnique({where:{email:body.email}})){res.status(409).json({error:"Email already in use"});return;}
@@ -321,4 +321,3 @@ app.use((err:unknown,_req:express.Request,res:express.Response,_next:express.Nex
  console.error(err);res.status(500).json({error:"Unexpected server error"});
 });
 app.listen(env.PORT,()=>console.log("CivicFix API running on http://localhost:"+env.PORT));
-
